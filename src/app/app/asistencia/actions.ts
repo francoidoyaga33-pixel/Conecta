@@ -202,8 +202,8 @@ export interface SeguimientoCerrado {
   cerrador: { nombre: string; apellido: string } | null
 }
 
-// Alumnos con UMBRAL_FALTAS o más ausencias desde su último seguimiento cerrado,
-// más los que ya tienen un seguimiento abierto.
+// Alumnos con UMBRAL_FALTAS o más ausencias en el mes actual (y posteriores a su
+// último seguimiento cerrado), más los que ya tienen un seguimiento abierto.
 export async function getSeguimientos(): Promise<{ alertas: AlertaSeguimiento[]; cerrados: SeguimientoCerrado[] }> {
   const vacio = { alertas: [], cerrados: [] }
   const grupos = await getGrupos()
@@ -248,10 +248,21 @@ export async function getSeguimientos(): Promise<{ alertas: AlertaSeguimiento[];
     }
   }
 
+  // Las faltas se cuentan por mes calendario: en cada mes nuevo el contador arranca de cero.
+  // Si hay un seguimiento abierto, se cuentan desde el mes en que se abrió (para no perder contexto).
+  const hoy = new Date()
+  const inicioMes = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, "0")}-01`
+  const desdeDe = (k: string) => {
+    const abierto = abiertos[k]
+    const desde = abierto?.created_at ? `${abierto.created_at.slice(0, 7)}-01` : inicioMes
+    return desde < inicioMes ? desde : inicioMes
+  }
+
   const faltasPorClave: Record<string, string[]> = {}
   for (const a of ausencias ?? []) {
     const k = key(a.estudiante_id, a.grupo_id)
     if (ultimoCierre[k] && a.fecha <= ultimoCierre[k]) continue
+    if (a.fecha < desdeDe(k)) continue
     ;(faltasPorClave[k] ??= []).push(a.fecha)
   }
 

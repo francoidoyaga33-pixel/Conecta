@@ -71,7 +71,7 @@ export function SeguimientoPanel({
         <div className="flex flex-col items-center justify-center py-16 text-center bg-white rounded-xl border border-gray-100">
           <CheckCircle2 className="h-10 w-10 text-emerald-200 mb-3" />
           <p className="text-sm font-medium text-[#3D3D3D]">No hay alumnos para seguir</p>
-          <p className="text-xs text-[#aaa] mt-1">Acá van a aparecer los alumnos que acumulen 3 faltas o más</p>
+          <p className="text-xs text-[#aaa] mt-1">Acá van a aparecer los alumnos que acumulen 3 faltas o más en el mes</p>
         </div>
       ) : (
         <div className="space-y-3">
