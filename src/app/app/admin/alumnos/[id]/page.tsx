@@ -13,6 +13,7 @@ import {
   getAlumnoConLegajo, guardarLegajo, getGrupos,
   crearMatricula, actualizarEstadoMatricula, eliminarMatricula, actualizarAvatarUrl,
 } from "../actions"
+import { guardarResultadoCiclo, type ResultadoCiclo } from "../../../asistencia/actions"
 import { createClient } from "@/lib/supabase/client"
 
 interface Profile { id: string; nombre: string; apellido: string; email: string; activo: boolean; created_at: string; avatar_url: string | null }
@@ -30,9 +31,11 @@ interface Legajo {
 interface Matricula {
   id: string; estado: string; ciclo_lectivo: number
   fecha_inicio: string | null; fecha_fin: string | null; observaciones: string | null
-  conecta_grupos: { id: string; nombre: string; materia: string | null; nivel: string } | null
+  resultado: ResultadoCiclo | null; resultado_motivo: string | null; resultado_at: string | null
+  cargador: { nombre: string; apellido: string } | null
+  conecta_grupos: { id: string; nombre: string; materia: string | null; nivel: string; siguiente_grupo_id: string | null } | null
 }
-interface Grupo { id: string; nombre: string; materia: string | null; nivel: string | null }
+interface Grupo { id: string; nombre: string; materia: string | null; nivel: string | null; siguiente_grupo_id: string | null }
 
 function labelGrupo(g: Grupo) {
   let label = g.nombre
@@ -117,6 +120,7 @@ export default function LegajoPage() {
   // Modal matrícula
   const [showMatModal, setShowMatModal] = useState(false)
   const [matForm, setMatForm] = useState({ grupo_id: "", estado: "habilitado", ciclo_lectivo: new Date().getFullYear(), fecha_inicio: new Date().toISOString().slice(0, 10), observaciones: "" })
+  const [resForm, setResForm] = useState<{ resultado: "" | ResultadoCiclo; motivo: string }>({ resultado: "", motivo: "" })
   const [editMatricula, setEditMatricula] = useState<Matricula | null>(null)
 
   async function handleAvatarChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -247,23 +251,47 @@ export default function LegajoPage() {
     setMatForm(prev => ({ ...prev, [e.target.name]: e.target.value }))
   }
 
+  // A qué curso le corresponde pasar según el resultado de una matrícula:
+  // si finalizó, el siguiente nivel del curso; si no finalizó, el mismo curso.
+  function cursoQueCorresponde(m: Matricula): Grupo | null {
+    if (!m.resultado || !m.conecta_grupos) return null
+    const id = m.resultado === "finalizo" ? m.conecta_grupos.siguiente_grupo_id : m.conecta_grupos.id
+    return grupos.find(g => g.id === id) ?? null
+  }
+
+  // Resultados del último ciclo cerrado, para mostrarlos al inscribir.
+  const ultimoCicloCerrado = Math.max(0, ...matriculas.filter(m => m.resultado).map(m => m.ciclo_lectivo))
+  const resultadosAnteriores = matriculas.filter(m => m.resultado && m.ciclo_lectivo === ultimoCicloCerrado)
+
   function abrirNuevaMatricula() {
     setEditMatricula(null)
-    setMatForm({ grupo_id: grupos[0]?.id ?? "", estado: "habilitado", ciclo_lectivo: new Date().getFullYear(), fecha_inicio: new Date().toISOString().slice(0, 10), observaciones: "" })
+    const sugerido = resultadosAnteriores.map(cursoQueCorresponde).find(Boolean)
+    setMatForm({ grupo_id: sugerido?.id ?? grupos[0]?.id ?? "", estado: "habilitado", ciclo_lectivo: new Date().getFullYear(), fecha_inicio: new Date().toISOString().slice(0, 10), observaciones: "" })
     setShowMatModal(true)
   }
 
   function abrirEditarMatricula(m: Matricula) {
     setEditMatricula(m)
     setMatForm({ grupo_id: m.conecta_grupos?.id ?? "", estado: m.estado, ciclo_lectivo: m.ciclo_lectivo, fecha_inicio: m.fecha_inicio ?? "", observaciones: m.observaciones ?? "" })
+    setResForm({ resultado: m.resultado ?? "", motivo: m.resultado_motivo ?? "" })
     setShowMatModal(true)
   }
 
   function handleGuardarMatricula() {
+    if (editMatricula && resForm.resultado === "no_finalizo" && !resForm.motivo.trim()) {
+      alert("Escribí por qué no finalizó")
+      return
+    }
     startTransition(async () => {
       let result
       if (editMatricula) {
         result = await actualizarEstadoMatricula(editMatricula.id, matForm.estado, matForm.observaciones)
+        const resultado = resForm.resultado || null
+        const motivo = resultado === "no_finalizo" ? resForm.motivo.trim() : null
+        const cambioResultado = resultado !== editMatricula.resultado || motivo !== (editMatricula.resultado === "no_finalizo" ? editMatricula.resultado_motivo : null)
+        if (!result.error && cambioResultado) {
+          result = await guardarResultadoCiclo({ matricula_id: editMatricula.id, resultado, motivo: motivo ?? undefined })
+        }
       } else {
         result = await crearMatricula({ alumno_id: id, ...matForm })
       }
@@ -374,7 +402,7 @@ export default function LegajoPage() {
                 const cfg = ESTADO_CONFIG[m.estado] ?? ESTADO_CONFIG.inactivo
                 const Icon = cfg.icon
                 return (
-                  <div key={m.id} className="flex items-center gap-4 px-5 py-3">
+                  <div key={m.id} className="flex items-start gap-4 px-5 py-3">
                     <div className="flex-1 min-w-0">
                       <p className="text-sm font-semibold text-[#3D3D3D]">
                         {m.conecta_grupos?.nombre ?? "Grupo eliminado"}
@@ -383,6 +411,30 @@ export default function LegajoPage() {
                       </p>
                       <p className="text-xs text-[#bbb]">Ciclo {m.ciclo_lectivo}{m.fecha_inicio ? ` · Desde ${new Date(m.fecha_inicio + "T12:00:00").toLocaleDateString("es-AR")}` : ""}</p>
                       {m.observaciones && <p className="text-xs text-[#888] mt-0.5 italic">{m.observaciones}</p>}
+                      {m.resultado && (() => {
+                        const corresponde = cursoQueCorresponde(m)
+                        const finalizo = m.resultado === "finalizo"
+                        return (
+                          <div className={`mt-2 rounded-lg border px-3 py-2 text-xs ${finalizo ? "border-emerald-100 bg-emerald-50/60" : "border-red-100 bg-red-50/60"}`}>
+                            <p className={`font-semibold ${finalizo ? "text-emerald-700" : "text-red-700"}`}>
+                              {finalizo ? "Finalizó el curso" : "No finalizó el curso"}
+                              <span className="font-normal text-[#555]">
+                                {" · "}
+                                {finalizo
+                                  ? corresponde ? <>le corresponde <b>{labelGrupo(corresponde)}</b></> : "último nivel o siguiente sin definir"
+                                  : <>le corresponde repetir <b>{labelGrupo(m.conecta_grupos ?? { nombre: "el mismo curso", materia: null, nivel: null, id: "", siguiente_grupo_id: null })}</b></>}
+                              </span>
+                            </p>
+                            {!finalizo && m.resultado_motivo && <p className="text-[#555] mt-0.5 whitespace-pre-line">Motivo: {m.resultado_motivo}</p>}
+                            {(m.cargador || m.resultado_at) && (
+                              <p className="text-[#aaa] mt-0.5">
+                                Cargado{m.cargador ? ` por ${m.cargador.nombre} ${m.cargador.apellido}` : ""}
+                                {m.resultado_at ? ` el ${new Date(m.resultado_at).toLocaleDateString("es-AR")}` : ""}
+                              </p>
+                            )}
+                          </div>
+                        )
+                      })()}
                     </div>
                     <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold border ${cfg.bg} ${cfg.color}`}>
                       <Icon className="h-3 w-3" /> {cfg.label}
@@ -613,6 +665,37 @@ export default function LegajoPage() {
             </div>
 
             <div className="space-y-4">
+              {!editMatricula && resultadosAnteriores.length > 0 && (
+                <div className="rounded-xl border border-[#2B7A9E]/15 bg-[#2B7A9E]/5 p-3 space-y-2">
+                  <p className="text-xs font-semibold text-[#2B7A9E]">Ciclo {ultimoCicloCerrado}</p>
+                  {resultadosAnteriores.map(m => {
+                    const corresponde = cursoQueCorresponde(m)
+                    const finalizo = m.resultado === "finalizo"
+                    return (
+                      <div key={m.id} className="text-xs text-[#555]">
+                        <p>
+                          <span className={`font-semibold ${finalizo ? "text-emerald-700" : "text-red-700"}`}>
+                            {finalizo ? "✓ Finalizó" : "✗ No finalizó"}
+                          </span>{" "}
+                          {m.conecta_grupos ? labelGrupo(m.conecta_grupos) : "Grupo eliminado"}
+                        </p>
+                        {!finalizo && m.resultado_motivo && <p className="text-[#888] whitespace-pre-line">Motivo: {m.resultado_motivo}</p>}
+                        {corresponde ? (
+                          <button
+                            type="button"
+                            onClick={() => setMatForm(p => ({ ...p, grupo_id: corresponde.id }))}
+                            className={`mt-0.5 font-semibold hover:underline ${matForm.grupo_id === corresponde.id ? "text-[#2B7A9E]" : "text-[#888]"}`}
+                          >
+                            → {finalizo ? "Pasa a" : "Repite"}: {labelGrupo(corresponde)}{matForm.grupo_id === corresponde.id ? " (elegido)" : " · elegir"}
+                          </button>
+                        ) : (
+                          finalizo && <p className="text-[#aaa]">→ Último nivel o siguiente sin definir</p>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
               {!editMatricula && (
                 <div>
                   <label className="block text-xs font-semibold text-[#555] mb-1.5">Curso / Grupo</label>
@@ -652,6 +735,28 @@ export default function LegajoPage() {
                 <textarea name="observaciones" value={matForm.observaciones} onChange={e => setMatForm(p => ({ ...p, observaciones: e.target.value }))} rows={2}
                   className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-[#3D3D3D] focus:outline-none focus:ring-2 focus:ring-[#2B7A9E]/20 resize-none" />
               </div>
+
+              {editMatricula && (
+                <div className="border-t border-gray-100 pt-4 space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#555] mb-1.5">Cierre del ciclo {editMatricula.ciclo_lectivo}</label>
+                    <select value={resForm.resultado} onChange={e => setResForm(p => ({ ...p, resultado: e.target.value as "" | ResultadoCiclo }))}
+                      className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-[#3D3D3D] focus:outline-none focus:ring-2 focus:ring-[#2B7A9E]/20">
+                      <option value="">Sin cargar</option>
+                      <option value="finalizo">Finalizó</option>
+                      <option value="no_finalizo">No finalizó</option>
+                    </select>
+                  </div>
+                  {resForm.resultado === "no_finalizo" && (
+                    <div>
+                      <label className="block text-xs font-semibold text-[#555] mb-1.5">¿Por qué no finalizó?</label>
+                      <textarea value={resForm.motivo} onChange={e => setResForm(p => ({ ...p, motivo: e.target.value }))} rows={3}
+                        placeholder="Ej.: dejó de venir en julio; no alcanzó los objetivos del nivel..."
+                        className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-[#3D3D3D] focus:outline-none focus:ring-2 focus:ring-[#2B7A9E]/20 resize-none" />
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="flex gap-3 pt-1">
                 <button onClick={() => setShowMatModal(false)} className="flex-1 rounded-lg border border-gray-200 py-2.5 text-sm font-semibold text-[#555] hover:bg-gray-50">Cancelar</button>

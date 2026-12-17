@@ -202,7 +202,7 @@ export function SeguimientoPanel({
                 placeholder="Detallá la razón de la baja..."
                 className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-[#3D3D3D] focus:outline-none focus:ring-2 focus:ring-[#2B7A9E]/20 resize-y"
               />
-              <p className="text-[11px] text-[#aaa]">La matrícula del alumno en este grupo pasa a "Inactivo" y deja de aparecer en la asistencia.</p>
+              <p className="text-[11px] text-[#aaa]">La matrícula del alumno en este grupo pasa a "Inactivo", deja de aparecer en la asistencia y queda en su legajo como "No finalizó" con este motivo.</p>
             </div>
             <div className="flex justify-end gap-2">
               <button onClick={() => setBajaDe(null)} disabled={isPending} className="rounded-lg border border-gray-200 px-4 py-2 text-sm font-medium text-[#555] hover:bg-gray-50">

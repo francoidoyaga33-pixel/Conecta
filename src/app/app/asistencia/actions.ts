@@ -365,6 +365,21 @@ export async function guardarSeguimiento(payload: {
   if (error) return { error: error.message }
 
   if (payload.accion === "baja") {
+    // La baja deja el curso como "No finalizó" con el mismo motivo (si no tenía ya un resultado).
+    const { error: resError } = await admin
+      .from("conecta_matriculas")
+      .update({
+        resultado: "no_finalizo",
+        resultado_motivo: `Baja: ${payload.motivo_baja!.trim()}`,
+        resultado_por: profile.id,
+        resultado_at: ahora,
+      })
+      .eq("alumno_id", payload.alumno_id)
+      .eq("grupo_id", payload.grupo_id)
+      .is("resultado", null)
+      .or("estado.is.null,estado.neq.inactivo")
+    if (resError) return { error: resError.message }
+
     const { error: matError } = await admin
       .from("conecta_matriculas")
       .update({ estado: "inactivo", fecha_fin: ahora.slice(0, 10) })
@@ -376,5 +391,117 @@ export async function guardarSeguimiento(payload: {
   }
 
   revalidatePath("/app/asistencia")
+  return { error: null }
+}
+
+// ── Cierre de ciclo (finalizó / no finalizó) ──
+
+export type ResultadoCiclo = "finalizo" | "no_finalizo"
+
+export interface CierreAlumno {
+  matricula_id: string
+  ciclo_lectivo: number
+  resultado: ResultadoCiclo | null
+  resultado_motivo: string | null
+  resultado_at: string | null
+  cargado_por: string | null
+}
+
+// Fecha de hoy en Argentina (el servidor corre en UTC).
+function hoyAR() {
+  return new Date().toLocaleDateString("en-CA", { timeZone: "America/Argentina/Buenos_Aires" })
+}
+
+// El cierre de un ciclo se habilita desde el 1° de diciembre de ese año.
+function cierreHabilitado(ciclo: number) {
+  return hoyAR() >= `${ciclo}-12-01`
+}
+
+// Para cada alumno activo del grupo, su matrícula más reciente con el resultado del ciclo.
+export async function getCierreDeGrupo(grupoId: string): Promise<{
+  porAlumno: Record<string, CierreAlumno & { habilitado: boolean }>
+  siguiente: { nombre: string; materia: string | null; nivel: string | null } | null
+}> {
+  const vacio = { porAlumno: {}, siguiente: null }
+  const profile = await getMyProfile()
+  if (!profile || !(await puedeVerGrupo(profile, grupoId))) return vacio
+
+  const admin = createAdminClient()
+  const [{ data: matriculas, error }, { data: grupo }] = await Promise.all([
+    admin
+      .from("conecta_matriculas")
+      .select("id, alumno_id, ciclo_lectivo, resultado, resultado_motivo, resultado_at, cargador:conecta_profiles!resultado_por(nombre, apellido)")
+      .eq("grupo_id", grupoId)
+      .or("estado.is.null,estado.neq.inactivo")
+      .order("ciclo_lectivo", { ascending: true }),
+    admin
+      .from("conecta_grupos")
+      .select("siguiente_grupo_id")
+      .eq("id", grupoId)
+      .maybeSingle(),
+  ])
+  if (error) return vacio
+
+  // Se busca en una consulta aparte: el embed de la relación del grupo consigo mismo
+  // lo resuelve PostgREST en el sentido inverso (qué grupos apuntan a este).
+  const { data: siguiente } = grupo?.siguiente_grupo_id
+    ? await admin.from("conecta_grupos").select("nombre, materia, nivel").eq("id", grupo.siguiente_grupo_id).maybeSingle()
+    : { data: null }
+
+  const porAlumno: Record<string, CierreAlumno & { habilitado: boolean }> = {}
+  for (const m of matriculas ?? []) {
+    const cargador = (m as any).cargador as { nombre: string; apellido: string } | null
+    // Orden ascendente: la última que se escribe es la del ciclo más reciente.
+    porAlumno[m.alumno_id] = {
+      matricula_id: m.id,
+      ciclo_lectivo: m.ciclo_lectivo,
+      resultado: m.resultado,
+      resultado_motivo: m.resultado_motivo,
+      resultado_at: m.resultado_at,
+      cargado_por: cargador ? `${cargador.nombre} ${cargador.apellido}` : null,
+      habilitado: cierreHabilitado(m.ciclo_lectivo),
+    }
+  }
+
+  return { porAlumno, siguiente: siguiente ?? null }
+}
+
+// Lo usan el docente del grupo (desde diciembre) y administración (desde el legajo, siempre).
+export async function guardarResultadoCiclo(payload: {
+  matricula_id: string
+  resultado: ResultadoCiclo | null
+  motivo?: string
+}) {
+  const profile = await getMyProfile()
+  if (!profile) return { error: "No autorizado" }
+
+  const admin = createAdminClient()
+  const { data: mat } = await admin
+    .from("conecta_matriculas")
+    .select("alumno_id, grupo_id, ciclo_lectivo")
+    .eq("id", payload.matricula_id)
+    .maybeSingle()
+  if (!mat) return { error: "Matrícula no encontrada" }
+  if (!(await puedeVerGrupo(profile, mat.grupo_id))) return { error: "No autorizado" }
+  if (profile.role !== "admin" && !cierreHabilitado(mat.ciclo_lectivo)) {
+    return { error: `El cierre del ciclo ${mat.ciclo_lectivo} se habilita desde el 1° de diciembre` }
+  }
+
+  const motivo = payload.motivo?.trim() ?? ""
+  if (payload.resultado === "no_finalizo" && !motivo) return { error: "Escribí por qué no finalizó" }
+
+  const { error } = await admin
+    .from("conecta_matriculas")
+    .update({
+      resultado: payload.resultado,
+      resultado_motivo: payload.resultado === "no_finalizo" ? motivo : null,
+      resultado_por: payload.resultado ? profile.id : null,
+      resultado_at: payload.resultado ? new Date().toISOString() : null,
+    })
+    .eq("id", payload.matricula_id)
+  if (error) return { error: error.message }
+
+  revalidatePath("/app/asistencia")
+  revalidatePath(`/app/admin/alumnos/${mat.alumno_id}`)
   return { error: null }
 }

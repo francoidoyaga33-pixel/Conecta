@@ -58,7 +58,7 @@ export async function getAlumnoConLegajo(alumnoId: string) {
       .maybeSingle(),
     admin
       .from("conecta_matriculas")
-      .select("id, estado, ciclo_lectivo, fecha_inicio, fecha_fin, observaciones, conecta_grupos(id, nombre, materia, nivel)")
+      .select("id, estado, ciclo_lectivo, fecha_inicio, fecha_fin, observaciones, resultado, resultado_motivo, resultado_at, cargador:conecta_profiles!resultado_por(nombre, apellido), conecta_grupos(id, nombre, materia, nivel, siguiente_grupo_id)")
       .eq("alumno_id", alumnoId)
       .order("ciclo_lectivo", { ascending: false }),
   ])
@@ -121,7 +121,7 @@ export async function getGrupos() {
   const admin = createAdminClient()
   const { data } = await admin
     .from("conecta_grupos")
-    .select("id, nombre, materia, nivel")
+    .select("id, nombre, materia, nivel, siguiente_grupo_id")
     .order("materia")
     .order("nombre")
   return data ?? []

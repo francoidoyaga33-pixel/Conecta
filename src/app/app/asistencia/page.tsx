@@ -4,13 +4,15 @@ import { useState, useEffect, useTransition } from "react"
 import { TopBar } from "../_components/TopBar"
 import {
   ClipboardList, ChevronDown, Calendar, CheckCircle2,
-  XCircle, Clock, FileCheck, Loader2, Save, BarChart2, ArrowLeft, AlertTriangle
+  XCircle, Clock, FileCheck, Loader2, Save, BarChart2, ArrowLeft, AlertTriangle,
+  GraduationCap, X,
 } from "lucide-react"
 import {
   getGrupos, getEstudiantesDeGrupo, getAsistenciaDelDia,
   guardarAsistencia, getReporteMensual, getMyProfile,
   getDocentes, getAsistenciaDocentesDelDia, guardarAsistenciaDocentes, getReporteMensualDocentes,
   getSeguimientos, type AlertaSeguimiento, type SeguimientoCerrado,
+  getCierreDeGrupo, guardarResultadoCiclo, type CierreAlumno, type ResultadoCiclo,
 } from "./actions"
 import { SeguimientoPanel } from "./SeguimientoPanel"
 
@@ -64,6 +66,37 @@ export default function AsistenciaPage() {
   const [cerrados, setCerrados] = useState<SeguimientoCerrado[]>([])
   const [loadingSeg, setLoadingSeg] = useState(true)
 
+  // Cierre de ciclo (finalizó / no finalizó), habilitado desde diciembre
+  const [cierre, setCierre] = useState<Record<string, CierreAlumno & { habilitado: boolean }>>({})
+  const [siguienteNivel, setSiguienteNivel] = useState<{ nombre: string; materia: string | null; nivel: string | null } | null>(null)
+  const [motivoModal, setMotivoModal] = useState<{ alumnoId: string; nombre: string; matriculaId: string; motivo: string } | null>(null)
+  const [savingCierre, setSavingCierre] = useState<string | null>(null)
+
+  async function cargarCierre(gId: string) {
+    const data = await getCierreDeGrupo(gId)
+    setCierre(data.porAlumno)
+    setSiguienteNivel(data.siguiente)
+  }
+
+  async function guardarCierre(alumnoId: string, matriculaId: string, resultado: ResultadoCiclo | null, motivo?: string) {
+    setSavingCierre(alumnoId)
+    const result = await guardarResultadoCiclo({ matricula_id: matriculaId, resultado, motivo })
+    setSavingCierre(null)
+    if (result.error) { alert("Error: " + result.error); return false }
+    await cargarCierre(grupoId)
+    return true
+  }
+
+  function handleCambioCierre(est: Estudiante, valor: string) {
+    const c = cierre[est.id]
+    if (!c) return
+    if (valor === "no_finalizo") {
+      setMotivoModal({ alumnoId: est.id, nombre: `${est.apellido}, ${est.nombre}`, matriculaId: c.matricula_id, motivo: c.resultado_motivo ?? "" })
+      return
+    }
+    guardarCierre(est.id, c.matricula_id, valor === "finalizo" ? "finalizo" : null)
+  }
+
   async function cargarSeguimientos() {
     const data = await getSeguimientos()
     setAlertas(data.alertas)
@@ -107,6 +140,7 @@ export default function AsistenciaPage() {
     Promise.all([
       getEstudiantesDeGrupo(grupoId),
       getAsistenciaDelDia(grupoId, fecha),
+      cargarCierre(grupoId),
     ]).then(([ests, asist]) => {
       setEstudiantes(ests as Estudiante[])
       const map: Record<string, EstadoAsistencia> = {}
@@ -618,6 +652,24 @@ export default function AsistenciaPage() {
                 </div>
               ) : (
                 <>
+                  {(() => {
+                    const conCierre = estudiantes.filter((e) => cierre[e.id]?.habilitado)
+                    if (conCierre.length === 0) return null
+                    const cargados = conCierre.filter((e) => cierre[e.id]?.resultado).length
+                    const ciclo = cierre[conCierre[0].id].ciclo_lectivo
+                    return (
+                      <div className="px-4 py-3 border-b border-[#2B7A9E]/10 bg-[#2B7A9E]/5 flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs font-semibold text-[#2B7A9E]">
+                          <GraduationCap className="inline h-3.5 w-3.5 mr-1 -mt-0.5" />
+                          Cierre de ciclo {ciclo}: {cargados} de {conCierre.length} cargados
+                        </p>
+                        <p className="text-xs text-[#555]">
+                          Si finalizan pasan a:{" "}
+                          <span className="font-semibold">{siguienteNivel ? labelGrupo(siguienteNivel) : "último nivel / a definir al inscribir"}</span>
+                        </p>
+                      </div>
+                    )
+                  })()}
                   <div className="px-4 py-3 border-b border-gray-100 bg-gray-50 flex items-center justify-between">
                     <p className="text-xs font-semibold text-[#888] uppercase tracking-wider">
                       {estudiantes.length} estudiante{estudiantes.length !== 1 ? "s" : ""}
@@ -654,6 +706,19 @@ export default function AsistenciaPage() {
                                 </button>
                               )
                             })()}
+                            {(() => {
+                              const c = cierre[est.id]
+                              if (!c?.habilitado || c.resultado !== "no_finalizo") return null
+                              return (
+                                <button
+                                  onClick={() => setMotivoModal({ alumnoId: est.id, nombre: `${est.apellido}, ${est.nombre}`, matriculaId: c.matricula_id, motivo: c.resultado_motivo ?? "" })}
+                                  title="Editar motivo"
+                                  className="mt-0.5 block max-w-full truncate text-left text-[11px] text-red-700 hover:underline"
+                                >
+                                  No finalizó: {c.resultado_motivo}
+                                </button>
+                              )
+                            })()}
                           </div>
                           <div className="flex gap-1.5">
                             {ESTADOS.map((e) => {
@@ -675,6 +740,32 @@ export default function AsistenciaPage() {
                               )
                             })}
                           </div>
+                          {cierre[est.id]?.habilitado && (() => {
+                            const c = cierre[est.id]
+                            const color = c.resultado === "finalizo"
+                              ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                              : c.resultado === "no_finalizo"
+                              ? "border-red-200 bg-red-50 text-red-700"
+                              : "border-gray-200 bg-white text-[#888]"
+                            return (
+                              <div className="relative shrink-0" title={c.cargado_por ? `Cargado por ${c.cargado_por}` : "Cierre de ciclo"}>
+                                <select
+                                  value={c.resultado ?? ""}
+                                  onChange={(e) => handleCambioCierre(est, e.target.value)}
+                                  disabled={savingCierre === est.id}
+                                  aria-label={`Cierre de ciclo de ${est.apellido}, ${est.nombre}`}
+                                  className={`w-32 appearance-none rounded-lg border pl-2.5 pr-7 py-1 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#2B7A9E]/20 disabled:opacity-60 ${color}`}
+                                >
+                                  <option value="">Cierre…</option>
+                                  <option value="finalizo">Finalizó</option>
+                                  <option value="no_finalizo">No finalizó</option>
+                                </select>
+                                {savingCierre === est.id
+                                  ? <Loader2 className="absolute right-2 top-1/2 -translate-y-1/2 h-3 w-3 animate-spin text-gray-400" />
+                                  : <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 h-3 w-3 text-gray-400 pointer-events-none" />}
+                              </div>
+                            )
+                          })()}
                         </div>
                       )
                     })}
@@ -820,6 +911,42 @@ export default function AsistenciaPage() {
           </>
         )}
       </main>
+
+      {/* Modal motivo "No finalizó" */}
+      {motivoModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm px-4" onClick={() => setMotivoModal(null)}>
+          <div className="w-full max-w-md bg-white rounded-2xl shadow-xl p-6" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-1">
+              <h2 className="text-base font-bold text-[#3D3D3D]">No finalizó el curso</h2>
+              <button onClick={() => setMotivoModal(null)} className="p-1 rounded-lg text-[#aaa] hover:text-[#3D3D3D]"><X className="h-4 w-4" /></button>
+            </div>
+            <p className="text-sm text-[#888] mb-4">{motivoModal.nombre}</p>
+            <label className="block text-xs font-semibold text-[#555] mb-1.5">¿Por qué no finalizó?</label>
+            <textarea
+              autoFocus
+              rows={4}
+              value={motivoModal.motivo}
+              onChange={(e) => setMotivoModal((m) => (m ? { ...m, motivo: e.target.value } : m))}
+              placeholder="Ej.: dejó de venir en julio; no alcanzó los objetivos del nivel..."
+              className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-[#3D3D3D] focus:outline-none focus:ring-2 focus:ring-[#2B7A9E]/20 resize-none"
+            />
+            <p className="text-xs text-[#aaa] mt-1.5">Queda guardado en el legajo del alumno.</p>
+            <div className="flex gap-3 pt-4">
+              <button onClick={() => setMotivoModal(null)} className="flex-1 rounded-lg border border-gray-200 py-2.5 text-sm font-semibold text-[#555] hover:bg-gray-50">Cancelar</button>
+              <button
+                disabled={!motivoModal.motivo.trim() || savingCierre === motivoModal.alumnoId}
+                onClick={async () => {
+                  const ok = await guardarCierre(motivoModal.alumnoId, motivoModal.matriculaId, "no_finalizo", motivoModal.motivo)
+                  if (ok) setMotivoModal(null)
+                }}
+                className="flex-1 flex items-center justify-center gap-2 rounded-lg bg-[#2B7A9E] py-2.5 text-sm font-semibold text-white hover:bg-[#246a8a] disabled:opacity-50"
+              >
+                {savingCierre === motivoModal.alumnoId ? <><Loader2 className="h-4 w-4 animate-spin" /> Guardando...</> : "Guardar"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   )
 }
